@@ -1,0 +1,181 @@
+"""Клиент Amvera MCP - управление облаком из командной строки.
+
+Нужен, чтобы развернуть бота, задать секреты и посмотреть логи, не заходя
+в личный кабинет руками.
+
+Использование:
+    python tools/amvera_mcp.py tools
+    python tools/amvera_mcp.py call <имя-инструмента> '{"аргумент": "значение"}'
+    python tools/amvera_mcp.py raw '{"jsonrpc": "2.0", ...}'
+
+Токен берётся из файла (по умолчанию C:\\Users\\User\\Desktop\\amvera-token.txt)
+или из переменной окружения AMVERA_TOKEN.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+DEFAULT_TOKEN_FILE = r"C:\Users\User\Desktop\amvera-token.txt"
+MCP_HOSTS = [
+    "https://openmcp.msk0.amvera.ru/mcp",
+    "https://openmcp.waw0.amvera.ru/mcp",
+]
+
+
+def read_token() -> str:
+    env = (os.environ.get("AMVERA_TOKEN") or "").strip()
+    if env:
+        return env
+    path = os.environ.get("AMVERA_TOKEN_FILE", DEFAULT_TOKEN_FILE)
+    if not os.path.exists(path):
+        print(f"ERROR: файл с токеном не найден: {path}", file=sys.stderr)
+        print("Положите токен Amvera в этот файл (одна строка) или задайте AMVERA_TOKEN.",
+              file=sys.stderr)
+        sys.exit(2)
+    with open(path, "r", encoding="utf-8-sig") as handle:
+        return handle.read().strip()
+
+
+def _parse_response(raw: str) -> dict:
+    """Разобрать ответ: обычный JSON или поток SSE."""
+    text = raw.strip()
+    if text.startswith("event:") or text.startswith("data:"):
+        chunks = []
+        for line in text.splitlines():
+            if line.startswith("data:"):
+                chunks.append(line[5:].strip())
+        text = "".join(chunks)
+    return json.loads(text)
+
+
+class AmveraMCP:
+    """Минимальный клиент MCP по HTTP."""
+
+    def __init__(self, token: str, host: str | None = None):
+        self.token = token
+        self.host = host or MCP_HOSTS[0]
+        self._id = 0
+        self._initialized = False
+
+    def _post(self, method: str, params: dict | None = None) -> dict:
+        self._id += 1
+        payload = {"jsonrpc": "2.0", "id": self._id, "method": method}
+        if params is not None:
+            payload["params"] = params
+        request = urllib.request.Request(
+            self.host,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                "Authorization": f"Bearer {self.token}",
+                "User-Agent": "telegram-assistant-deploy/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                raw = response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:400]
+            raise RuntimeError(f"MCP ответил ошибкой {exc.code}: {detail}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise RuntimeError(f"не удалось связаться с {self.host}: {exc}") from exc
+        data = _parse_response(raw)
+        if "error" in data:
+            raise RuntimeError(f"MCP ошибка: {data['error']}")
+        return data.get("result", {})
+
+    def _notify(self, method: str, params: dict | None = None) -> None:
+        payload = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            payload["params"] = params
+        request = urllib.request.Request(
+            self.host,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                "Authorization": f"Bearer {self.token}",
+            },
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(request, timeout=60).read()
+        except Exception:  # noqa: BLE001 - уведомление не критично
+            pass
+
+    def initialize(self) -> dict:
+        result = self._post("initialize", {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "telegram-assistant-deploy", "version": "1.0"},
+        })
+        self._initialized = True
+        self._notify("notifications/initialized")
+        return result
+
+    def tools(self) -> list[dict]:
+        if not self._initialized:
+            self.initialize()
+        result = self._post("tools/list")
+        return result.get("tools", [])
+
+    def call(self, name: str, arguments: dict) -> dict:
+        if not self._initialized:
+            self.initialize()
+        return self._post("tools/call", {"name": name, "arguments": arguments})
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print(__doc__)
+        return 1
+    token = read_token()
+    client = AmveraMCP(token)
+    command = sys.argv[1].lower()
+
+    if command == "tools":
+        tools = client.tools()
+        for tool in tools:
+            description = (tool.get("description") or "").strip().splitlines()
+            first = description[0] if description else ""
+            print(f"- {tool.get('name')}: {first}")
+            schema = tool.get("inputSchema") or {}
+            properties = schema.get("properties") or {}
+            if properties:
+                required = set(schema.get("required") or [])
+                for prop, spec in properties.items():
+                    mark = "*" if prop in required else " "
+                    kind = (spec or {}).get("type", "?")
+                    print(f"    {mark}{prop} ({kind})")
+        return 0
+
+    if command == "call":
+        if len(sys.argv) < 3:
+            print("Нужно: call <имя-инструмента> <json>", file=sys.stderr)
+            return 1
+        arguments = json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
+        result = client.call(sys.argv[2], arguments)
+        for block in result.get("content", []):
+            if block.get("type") == "text":
+                print(block.get("text", ""))
+        if not result.get("content"):
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    if command == "raw":
+        payload = json.loads(sys.argv[2])
+        client._post(payload.get("method", ""), payload.get("params"))
+        return 0
+
+    print(f"Неизвестная команда: {command}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,130 @@
+"""Приём файлов с компьютера пользователя.
+
+Бот поднимает маленький веб-сервер: скрипт на компьютере отправляет файл
+по HTTP, бот складывает его в «Ящик» и пишет в Telegram, что файл готов.
+Нужен публичный адрес бота (PUBLIC_URL) и ключ DROP_KEY.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+import threading
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Callable
+
+log = logging.getLogger("assistant.dropbox")
+
+SAFE_NAME = re.compile(r"[^A-Za-zА-Яа-яЁё0-9._-]+")
+
+
+def safe_name(name: str) -> str:
+    """Убрать из имени файла опасные символы."""
+    cleaned = SAFE_NAME.sub("_", (name or "file").strip())
+    return cleaned[-120:] or "file"
+
+
+class DropHandler(BaseHTTPRequestHandler):
+    """Обработчик запросов: /drop - загрузка файла, /health - проверка."""
+
+    server_version = "telegram-assistant/1.0"
+
+    def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A003
+        log.debug("dropbox: " + fmt, *args)
+
+    def _reply(self, code: int, body: str) -> None:
+        payload = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path.startswith("/health"):
+            self._reply(200, "ok")
+        else:
+            self._reply(404, "not found")
+
+    def do_POST(self) -> None:  # noqa: N802
+        if not self.path.startswith("/drop"):
+            self._reply(404, "not found")
+            return
+        key = (self.headers.get("X-Drop-Key") or "").strip()
+        if not key or key != self.server.drop_key:  # type: ignore[attr-defined]
+            self._reply(403, "forbidden")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self._reply(400, "empty file")
+            return
+        content = self.rfile.read(length)
+        name = safe_name(self.headers.get("X-File-Name") or "file")
+        chat_id = (self.headers.get("X-Chat-Id") or "").strip()
+        try:
+            file_id = self.server.store_file(chat_id, name, content)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001
+            log.warning("dropbox: не удалось сохранить файл: %s", exc)
+            self._reply(500, "server error")
+            return
+        self._reply(200, f"ok {file_id}")
+
+
+class DropServer:
+    """Веб-сервер для приёма файлов."""
+
+    def __init__(self, cfg: Any, store: Any, notify: Callable[[str, str], None],
+                 port: int = 80):
+        self.cfg = cfg
+        self.store = store
+        self.notify = notify
+        self.port = port
+        self._server: ThreadingHTTPServer | None = None
+
+    def start(self) -> None:
+        if not self.cfg.drop_key or not self.cfg.public_url:
+            log.info("загрузка файлов с компьютера выключена (нет PUBLIC_URL или DROP_KEY)")
+            return
+        handler = type("BoundDropHandler", (DropHandler,), {
+            "drop_key": self.cfg.drop_key,
+            "store_file": self._store_file,
+        })
+        try:
+            self._server = ThreadingHTTPServer(("0.0.0.0", self.port), handler)
+        except OSError as exc:
+            log.warning("не удалось поднять сервер загрузки файлов: %s", exc)
+            return
+        thread = threading.Thread(target=self._server.serve_forever, name="dropbox", daemon=True)
+        thread.start()
+        log.info("сервер загрузки файлов слушает порт %s", self.port)
+
+    def _store_file(self, chat_id: str, name: str, content: bytes) -> int:
+        """Сохранить загруженный файл в «Ящик» и сообщить в Telegram."""
+        target_chat = chat_id or self.store.owner_chat_id()
+        unique = f"{uuid.uuid4().hex[:8]}_{name}"
+        path = os.path.join(str(self.cfg.files_dir), unique)
+        with open(path, "wb") as handle:
+            handle.write(content)
+        file_id = self.store.add_file(
+            target_chat, name, "application/octet-stream", len(content), path, source="computer"
+        )
+        try:
+            self.notify(
+                target_chat,
+                f"📁 Файл с компьютера принят\n\nФайл №{file_id}: {name}\n"
+                f"Размер: {len(content) // 1024} КБ\n\n"
+                f"Отправить его в Telegram: /file {file_id}\n"
+                f"Отправить на почту: /tomail {file_id} <адрес>",
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("dropbox: не удалось сообщить о файле: %s", exc)
+        return file_id
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server = None
