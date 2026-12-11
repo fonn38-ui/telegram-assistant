@@ -67,6 +67,13 @@ class Store:
                     data TEXT NOT NULL,
                     updated_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS memory (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'fact',
+                    text TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(due_at, done);
                 CREATE INDEX IF NOT EXISTS idx_files_chat ON files(chat_id, id);
                 """
@@ -226,6 +233,31 @@ class Store:
 
     def clear_draft(self, chat_id: str) -> None:
         self._exec("DELETE FROM drafts WHERE chat_id = ?", (str(chat_id),))
+
+    # -- долговременная память ------------------------------------------------
+
+    def add_memory(self, chat_id: str, text: str, kind: str = "fact") -> int:
+        cur = self._exec(
+            "INSERT INTO memory (chat_id, kind, text, created_at) VALUES (?, ?, ?, ?)",
+            (str(chat_id), kind, text, time.time()),
+        )
+        return int(cur.lastrowid)
+
+    def list_memory(self, chat_id: str, limit: int = 100) -> list[sqlite3.Row]:
+        return self._query(
+            "SELECT * FROM memory WHERE chat_id = ? ORDER BY id DESC LIMIT ?",
+            (str(chat_id), limit),
+        )
+
+    def search_memory(self, chat_id: str, query: str, limit: int = 30) -> list[sqlite3.Row]:
+        """Поиск по памяти. Фильтр делаем в Python: SQLite не умеет менять регистр кириллицы."""
+        rows = self._query(
+            "SELECT * FROM memory WHERE chat_id = ? ORDER BY id DESC", (str(chat_id),)
+        )
+        needle = (query or "").strip().lower()
+        if not needle:
+            return rows[:limit]
+        return [row for row in rows if needle in row["text"].lower()][:limit]
 
     # -- сводка ---------------------------------------------------------------
 
