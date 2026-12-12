@@ -86,9 +86,13 @@ class DropServer:
         self._server: ThreadingHTTPServer | None = None
 
     def start(self) -> None:
-        if not self.cfg.drop_key or not self.cfg.public_url:
-            log.info("загрузка файлов с компьютера выключена (нет PUBLIC_URL или DROP_KEY)")
-            return
+        # Сервер должен слушать порт всегда: платформа Amvera проверяет
+        # доступность контейнера по этому порту, и без него деплой
+        # считается неудачным. Загрузка файлов при этом требует ключ.
+        if not self.cfg.drop_key:
+            log.info("загрузка файлов с компьютера выключена (нет DROP_KEY)")
+        if not self.cfg.public_url:
+            log.info("публичный адрес не задан - ссылки на файлы извне недоступны")
         handler = type("BoundDropHandler", (DropHandler,), {
             "drop_key": self.cfg.drop_key,
             "store_file": self._store_file,

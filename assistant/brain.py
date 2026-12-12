@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import urllib.error
 import urllib.request
 from typing import Any, Callable
@@ -31,12 +32,38 @@ SYSTEM_PROMPT = (
     "2. Адресата, тему, содержание письма и любые факты не придумывай: если данных нет, спроси.\n"
     "3. Письма отправляй только после явного подтверждения пользователя.\n"
     "4. Отвечай текстом для Telegram: без markdown-заголовков, списки - короткими строками.\n"
-    "5. Если задача выполнена - скажи это прямо и коротко: что сделано, что дальше."
+    "5. Если задача выполнена - скажи это прямо и коротко: что сделано, что дальше.\n"
+    "6. Некоторые модели не умеют вызывать инструменты напрямую. Для них: чтобы вызвать "
+    "инструмент, напиши ОДНУ строку вида [[tool:имя_инструмента {\"аргумент\": \"значение\"}]] "
+    "и больше ничего. Список инструментов с аргументами - ниже.\n"
+    "   Примеры:\n"
+    "   - «запомни, что я люблю оливки» -> [[tool:remember {\"text\": \"пользователь любит оливки\"}]]\n"
+    "   - «покажи непрочитанные» -> [[tool:mail_unread {\"limit\": 5}]]\n"
+    "   - «найди письма про счёт» -> [[tool:mail_search {\"query\": \"счёт\"}]]\n"
+    "   - «напомни через 30 минут про звонок» -> [[tool:set_reminder {\"when\": \"через 30 минут\", \"text\": \"про звонок\"}]]\n"
+    "   - «запиши заметку» -> [[tool:note_add {\"text\": \"текст заметки\"}]]\n"
+    "   Никогда не говори, что инструмент вызван, пока не вызвал его."
 )
+
+# Маркер вызова инструмента для моделей без нативных вызовов.
+TOOL_MARKER = re.compile(r"\[\[\s*tool\s*:\s*([A-Za-z0-9_]+)\s*(\{.*?\})\s*\]\]", re.S)
 
 
 class LLMError(RuntimeError):
     """Ошибка обращения к языковой модели."""
+
+
+def tools_catalog(tools: list[dict[str, Any]]) -> str:
+    """Короткий каталог инструментов: нужен моделям без нативных вызовов."""
+    lines: list[str] = []
+    for tool in tools:
+        fn = tool.get("function") or tool
+        name = fn.get("name", "")
+        desc = (fn.get("description") or "").strip().replace("\n", " ")
+        params = (fn.get("parameters") or {}).get("properties") or {}
+        args = ", ".join(f"{key}" for key in params.keys())
+        lines.append(f"- {name}: {desc} | аргументы: {args or 'нет'}")
+    return "\n".join(lines)
 
 
 def _proxy() -> str:
@@ -295,6 +322,9 @@ class Brain:
             return ("Мозги пока не подключены: нет ключа к языковой модели. "
                     "Остальные команды (/help, /notes, /files) работают.")
         system = SYSTEM_PROMPT
+        catalog = tools_catalog(self.tools)
+        if catalog:
+            system = f"{system}\n\nИнструменты:\n{catalog}"
         memory = self._memory_block()
         if memory:
             system = f"{system}\n\n{memory}"
@@ -307,7 +337,26 @@ class Brain:
             calls = result.get("tool_calls") or []
             if not calls:
                 answer = (result.get("text") or "").strip()
-                return answer or "Готово."
+                marker = TOOL_MARKER.search(answer)
+                if not marker:
+                    return answer or "Готово."
+                # Модель не умеет нативные вызовы - читаем вызов из текста.
+                name = marker.group(1)
+                try:
+                    arguments = json.loads(marker.group(2))
+                except json.JSONDecodeError:
+                    arguments = {}
+                try:
+                    output = self.runner(name, arguments)
+                except Exception as exc:  # noqa: BLE001
+                    output = f"Ошибка инструмента {name}: {type(exc).__name__}: {exc}"
+                log.info("инструмент (текст) %s -> %s", name, str(output)[:200])
+                messages.append({"role": "assistant", "content": answer})
+                messages.append({
+                    "role": "user",
+                    "content": f"Результат инструмента {name}: {str(output)[:4000]}",
+                })
+                continue
             messages.append({
                 "role": "assistant",
                 "content": result.get("text") or "",

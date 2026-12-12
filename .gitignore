@@ -1,3 +1,5 @@
+secrets.local.json
+*.local.json
 data/
 .env
 *.sqlite3

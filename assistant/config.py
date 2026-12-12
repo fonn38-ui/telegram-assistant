@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import base64
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +28,22 @@ def _bool(name: str, default: bool = False) -> bool:
     if not raw:
         return default
     return raw in ("1", "true", "yes", "on", "да")
+
+
+def _secret(name: str, default: str = "") -> str:
+    """Прочитать секрет.
+
+    В облаке значение может содержать спецсимволы (двоеточие, кавычки),
+    из-за которых платформа отказывается разворачивать проект. Поэтому
+    секрет можно передать рядом в base64: переменная с именем NAME_B64.
+    """
+    encoded = (os.environ.get(name + "_B64") or "").strip()
+    if encoded:
+        try:
+            return base64.b64decode(encoded).decode("utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+    return _env(name, default)
 
 
 @dataclass
@@ -59,21 +76,21 @@ class Config:
     @classmethod
     def from_env(cls) -> "Config":
         cfg = cls()
-        cfg.telegram_token = _env("TELEGRAM_TOKEN") or _env("BOT_TOKEN")
+        cfg.telegram_token = _secret("TELEGRAM_TOKEN") or _secret("BOT_TOKEN")
         cfg.telegram_api_base = _env("TELEGRAM_API_BASE", "https://api.telegram.org")
         cfg.telegram_proxy = _env("TELEGRAM_PROXY")
         cfg.mail_user = _env("MAIL_USER", "fonn@list.ru")
-        cfg.mail_pass = _env("MAIL_PASS")
+        cfg.mail_pass = _secret("MAIL_PASS")
         cfg.mail_imap_host = _env("MAIL_IMAP_HOST", "imap.mail.ru")
         cfg.mail_imap_port = int(_env("MAIL_IMAP_PORT", "993") or 993)
         cfg.data_dir = Path(_env("DATA_DIR", str(DEFAULT_DATA_DIR)))
         cfg.owner_chat_id = _env("OWNER_CHAT_ID")
         cfg.timezone = _env("TZ", "Europe/Moscow")
         cfg.ai_base_url = _env("AI_BASE_URL", "https://inference.waw0.amvera.ru/v1")
-        cfg.ai_token = _env("AI_TOKEN")
+        cfg.ai_token = _secret("AI_TOKEN")
         cfg.ai_model = _env("AI_MODEL", "gpt-4.1")
         cfg.public_url = _env("PUBLIC_URL").rstrip("/")
-        cfg.drop_key = _env("DROP_KEY")
+        cfg.drop_key = _secret("DROP_KEY")
         cfg.http_port = int(_env("PORT", "80") or 80)
         cfg.log_level = _env("LOG_LEVEL", "INFO").upper()
         return cfg

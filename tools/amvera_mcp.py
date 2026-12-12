@@ -20,8 +20,11 @@ import urllib.error
 import urllib.request
 
 DEFAULT_TOKEN_FILE = r"C:\Users\User\Desktop\amvera-token.txt"
+SECRETS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                           "secrets.local.json")
 MCP_HOSTS = [
-    "https://openmcp.msk0.amvera.ru/mcp",
+    "https://openmcp.amvera.ru/mcp",
+    "https://openmcp.msk1.amvera.ru/mcp",
     "https://openmcp.waw0.amvera.ru/mcp",
 ]
 
@@ -30,11 +33,18 @@ def read_token() -> str:
     env = (os.environ.get("AMVERA_TOKEN") or "").strip()
     if env:
         return env
+    if os.path.exists(SECRETS_FILE):
+        try:
+            with open(SECRETS_FILE, "r", encoding="utf-8-sig") as handle:
+                data = json.load(handle)
+            token = (data.get("amvera_mcp_token") or "").strip()
+            if token:
+                return token
+        except Exception:
+            pass
     path = os.environ.get("AMVERA_TOKEN_FILE", DEFAULT_TOKEN_FILE)
     if not os.path.exists(path):
-        print(f"ERROR: файл с токеном не найден: {path}", file=sys.stderr)
-        print("Положите токен Amvera в этот файл (одна строка) или задайте AMVERA_TOKEN.",
-              file=sys.stderr)
+        print(f"ERROR: токен Amvera не найден (ищем в {SECRETS_FILE})", file=sys.stderr)
         sys.exit(2)
     with open(path, "r", encoding="utf-8-sig") as handle:
         return handle.read().strip()
@@ -42,14 +52,19 @@ def read_token() -> str:
 
 def _parse_response(raw: str) -> dict:
     """Разобрать ответ: обычный JSON или поток SSE."""
-    text = raw.strip()
-    if text.startswith("event:") or text.startswith("data:"):
-        chunks = []
-        for line in text.splitlines():
-            if line.startswith("data:"):
-                chunks.append(line[5:].strip())
+    text = (raw or "").strip()
+    if not text:
+        raise RuntimeError("пустой ответ MCP")
+    chunks: list[str] = []
+    for line in text.splitlines():
+        if line.startswith("data:"):
+            chunks.append(line[5:].strip())
+    if chunks:
         text = "".join(chunks)
-    return json.loads(text)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"не удалось разобрать ответ MCP: {text[:300]}") from exc
 
 
 class AmveraMCP:
@@ -60,6 +75,20 @@ class AmveraMCP:
         self.host = host or MCP_HOSTS[0]
         self._id = 0
         self._initialized = False
+        self._session_id = ""
+
+    def _headers(self, extra: dict | None = None) -> dict:
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "Authorization": f"Bearer {self.token}",
+            "User-Agent": "telegram-assistant-deploy/1.0",
+        }
+        if self._session_id:
+            headers["Mcp-Session-Id"] = self._session_id
+        if extra:
+            headers.update(extra)
+        return headers
 
     def _post(self, method: str, params: dict | None = None) -> dict:
         self._id += 1
@@ -69,17 +98,15 @@ class AmveraMCP:
         request = urllib.request.Request(
             self.host,
             data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json, text/event-stream",
-                "Authorization": f"Bearer {self.token}",
-                "User-Agent": "telegram-assistant-deploy/1.0",
-            },
+            headers=self._headers(),
             method="POST",
         )
         try:
             with urllib.request.urlopen(request, timeout=120) as response:
                 raw = response.read().decode("utf-8", "replace")
+                session = response.headers.get("Mcp-Session-Id") or response.headers.get("mcp-session-id")
+                if session:
+                    self._session_id = session.strip()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:400]
             raise RuntimeError(f"MCP ответил ошибкой {exc.code}: {detail}") from exc
@@ -97,11 +124,7 @@ class AmveraMCP:
         request = urllib.request.Request(
             self.host,
             data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json, text/event-stream",
-                "Authorization": f"Bearer {self.token}",
-            },
+            headers=self._headers(),
             method="POST",
         )
         try:

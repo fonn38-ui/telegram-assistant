@@ -231,6 +231,33 @@ def test_tools_chats_with_login() -> None:
         store.close()
 
 
+def test_brain_text_marker() -> None:
+    print("Агент: вызов инструмента через текстовый маркер")
+    seen: list[tuple[str, dict]] = []
+
+    class TextMarkerModel:
+        """Модель, которая вызывает инструмент строкой-маркером (нет нативных вызовов)."""
+
+        def __init__(self, steps: list[str]):
+            self.steps = list(steps)
+
+        def complete(self, system, messages, tools):
+            if not self.steps:
+                return {"text": "Готово.", "tool_calls": []}
+            return {"text": self.steps.pop(0), "tool_calls": []}
+
+    def runner(name, args):
+        seen.append((name, args))
+        return "Заметка сохранена."
+
+    model = TextMarkerModel(['[[tool:note_add {"text": "купить хлеб"}]]'])
+    brain = Brain(model, TOOL_SCHEMAS, runner)
+    answer = brain.answer("запиши заметку: купить хлеб")
+    check("инструмент вызван по маркеру", bool(seen) and seen[0][0] == "note_add", str(seen))
+    check("аргументы разобраны", bool(seen) and seen[0][1].get("text") == "купить хлеб", str(seen))
+    check("модель получила результат инструмента", "Готово." in answer, answer)
+
+
 def test_provider_selection() -> None:
     print("Выбор модели")
     from assistant.brain import AnthropicProvider, OpenAIProvider, build_provider
@@ -257,6 +284,7 @@ def main() -> int:
     print("=" * 60)
     test_brain_loop()
     test_brain_no_provider()
+    test_brain_text_marker()
     test_tools_mail()
     test_tools_memory_and_reminders()
     test_tools_notes_and_files()
