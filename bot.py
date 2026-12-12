@@ -127,7 +127,7 @@ class AssistantBot:
         if not text:
             return
 
-        command, _ = parse_command(text)
+        command, args = parse_command(text)
         if command == "/login":
             self._login_start(chat_id)
             return
@@ -146,9 +146,13 @@ class AssistantBot:
             self.assistant.handle_update(update)
             return
 
+        if command == "/ask":
+            question = args.strip() or text
+        else:
+            question = text
         self.brain.chat_id = str(chat_id)
         try:
-            answer = self.brain.answer(text)
+            answer = self.brain.answer(question)
         except Exception as exc:  # noqa: BLE001
             log.exception("ошибка в агенте")
             answer = f"Что-то пошло не так: {exc}"
