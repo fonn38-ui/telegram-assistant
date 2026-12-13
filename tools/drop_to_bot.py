@@ -41,15 +41,12 @@ def load_settings() -> tuple[str, str]:
 def upload(url: str, key: str, path: Path) -> None:
     size = path.stat().st_size
     request = urllib.request.Request(
-        f"{url}/drop",
+        # Ключ и имя файла идут прямо в пути: шлюз Amvera режет часть
+        # заголовков и часть параметров в адресе.
+        f"{url}/drop/{quote(key, safe='')}/{quote(path.name, safe='')}",
         data=path.read_bytes(),
         headers={
             "Content-Type": "application/octet-stream",
-            # Заголовки X-Drop-Key, X-Box-Key и X-File-Key шлюз Amvera
-            # отклоняет с ошибкой 503, поэтому ключ идёт под другим именем.
-            "X-Session-Token": key,
-            # Имя файла кодируем: HTTP-заголовки не принимают кириллицу.
-            "X-File-Name": quote(path.name, safe=""),
         },
         method="POST",
     )

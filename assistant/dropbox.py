@@ -13,7 +13,7 @@ import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote
 
 log = logging.getLogger("assistant.dropbox")
 
@@ -82,13 +82,14 @@ class DropHandler(BaseHTTPRequestHandler):
         if not self.path.startswith("/drop"):
             self._reply(404, "not found")
             return
-        # Шлюз Amvera (edge-router) отклоняет с 503 несколько имён заголовков
-        # (X-Drop-Key, X-Box-Key, X-File-Key), поэтому ключ передаём
-        # под нейтральным именем.
-        key = (self.headers.get("X-Session-Token")
-               or self.headers.get("X-File-Key")
-               or self.headers.get("X-Box-Key")
-               or self.headers.get("X-Drop-Key") or "").strip()
+        # Ключ и имя файла передаём прямо в пути: /drop/<ключ>/<имя файла>.
+        # Так надёжнее: шлюз Amvera (edge-router) отклоняет с 503 часть
+        # имён заголовков и часть имён параметров в адресе.
+        raw_path = self.path.split("?", 1)[0]
+        parts = [unquote(item) for item in raw_path[len("/drop"):].split("/") if item]
+        query = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+        key = (parts[0] if parts else "") or ((query.get("key") or [""])[0]) \
+            or (self.headers.get("X-Session-Token") or "").strip()
         if not key or key != self.server.drop_key:  # type: ignore[attr-defined]
             self._reply(403, "forbidden")
             return
@@ -97,7 +98,7 @@ class DropHandler(BaseHTTPRequestHandler):
             self._reply(400, "empty file")
             return
         # Имя файла приходит percent-encoded (кириллица не живёт в HTTP-заголовках).
-        raw_name = unquote(self.headers.get("X-File-Name") or "file")
+        raw_name = parts[1] if len(parts) > 1 else unquote(self.headers.get("X-File-Name") or "file")
         name = safe_name(raw_name)
         chat_id = (self.headers.get("X-Chat-Id") or "").strip()
         try:
