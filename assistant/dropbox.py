@@ -13,6 +13,7 @@ import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
+from urllib.parse import unquote
 
 log = logging.getLogger("assistant.dropbox")
 
@@ -47,23 +48,57 @@ class DropHandler(BaseHTTPRequestHandler):
         else:
             self._reply(404, "not found")
 
-    def do_POST(self) -> None:  # noqa: N802
-        if not self.path.startswith("/drop"):
-            self._reply(404, "not found")
-            return
-        key = (self.headers.get("X-Drop-Key") or "").strip()
-        if not key or key != self.server.drop_key:  # type: ignore[attr-defined]
-            self._reply(403, "forbidden")
-            return
+    def _read_body(self) -> bytes:
+        """Прочитать тело запроса.
+
+        Обычный HTTP отдаёт размер в заголовке Content-Length, но часть
+        шлюзов (в том числе edge-router Amvera) передаёт тело «чанками»
+        без заголовка. Тогда размер неизвестен заранее.
+        """
+        encoding = (self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in encoding:
+            chunks: list[bytes] = []
+            while True:
+                line = self.rfile.readline().strip()
+                if not line:
+                    break
+                try:
+                    size = int(line.split(b";")[0], 16)
+                except ValueError:
+                    break
+                if size == 0:
+                    self.rfile.readline()
+                    break
+                chunks.append(self.rfile.read(size))
+                self.rfile.readline()
+            return b"".join(chunks)
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        if length <= 0:
+        return self.rfile.read(length) if length > 0 else b""
+
+    def do_POST(self) -> None:  # noqa: N802
+        if not self.path.startswith("/drop"):
+            self._reply(404, "not found")
+            return
+        # Шлюз Amvera (edge-router) отклоняет с 503 несколько имён заголовков
+        # (X-Drop-Key, X-Box-Key, X-File-Key), поэтому ключ передаём
+        # под нейтральным именем.
+        key = (self.headers.get("X-Session-Token")
+               or self.headers.get("X-File-Key")
+               or self.headers.get("X-Box-Key")
+               or self.headers.get("X-Drop-Key") or "").strip()
+        if not key or key != self.server.drop_key:  # type: ignore[attr-defined]
+            self._reply(403, "forbidden")
+            return
+        content = self._read_body()
+        if not content:
             self._reply(400, "empty file")
             return
-        content = self.rfile.read(length)
-        name = safe_name(self.headers.get("X-File-Name") or "file")
+        # Имя файла приходит percent-encoded (кириллица не живёт в HTTP-заголовках).
+        raw_name = unquote(self.headers.get("X-File-Name") or "file")
+        name = safe_name(raw_name)
         chat_id = (self.headers.get("X-Chat-Id") or "").strip()
         try:
             file_id = self.server.store_file(chat_id, name, content)  # type: ignore[attr-defined]

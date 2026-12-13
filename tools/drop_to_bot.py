@@ -15,6 +15,7 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import quote
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_CONFIG = SCRIPT_DIR / "drop-config.json"
@@ -44,8 +45,11 @@ def upload(url: str, key: str, path: Path) -> None:
         data=path.read_bytes(),
         headers={
             "Content-Type": "application/octet-stream",
-            "X-Drop-Key": key,
-            "X-File-Name": path.name,
+            # Заголовки X-Drop-Key, X-Box-Key и X-File-Key шлюз Amvera
+            # отклоняет с ошибкой 503, поэтому ключ идёт под другим именем.
+            "X-Session-Token": key,
+            # Имя файла кодируем: HTTP-заголовки не принимают кириллицу.
+            "X-File-Name": quote(path.name, safe=""),
         },
         method="POST",
     )
