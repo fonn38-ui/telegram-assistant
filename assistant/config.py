@@ -67,6 +67,22 @@ class Config:
     ai_token: str = ""
     ai_model: str = "gpt-4.1"
 
+    # Мозги по подписке MiniMax Code: OAuth-токен + адрес обновления.
+    minimax_base_url: str = "https://agent.minimax.io/mavis/api/v1/llm/v1"
+    minimax_model: str = "MiniMax-M4"
+    minimax_oauth_token: str = ""
+    minimax_oauth_refresh: str = ""
+    minimax_oauth_refresh_url: str = "https://account.minimax.io/oauth2/token"
+    minimax_oauth_client_id: str = "mcode-public"
+    minimax_oauth_audience: str = "agent-backend"
+    minimax_oauth_scope: str = "agent.default"
+
+    # Распознавание речи (для голосовых сообщений).
+    asr_url: str = ""
+    asr_key: str = ""
+    asr_model: str = "whisper-large-v3-turbo"
+    asr_language: str = "ru"
+
     public_url: str = ""
     drop_key: str = ""
     http_port: int = 80
@@ -89,6 +105,19 @@ class Config:
         cfg.ai_base_url = _env("AI_BASE_URL", "https://inference.waw0.amvera.ru/v1")
         cfg.ai_token = _secret("AI_TOKEN")
         cfg.ai_model = _env("AI_MODEL", "gpt-4.1")
+        cfg.minimax_base_url = _env("MINIMAX_BASE_URL", "https://agent.minimax.io/mavis/api/v1/llm/v1")
+        cfg.minimax_model = _env("MINIMAX_MODEL", "MiniMax-M4")
+        cfg.minimax_oauth_token = _secret("MINIMAX_OAUTH_TOKEN")
+        cfg.minimax_oauth_refresh = _secret("MINIMAX_OAUTH_REFRESH")
+        cfg.minimax_oauth_refresh_url = _env("MINIMAX_OAUTH_REFRESH_URL",
+                                             "https://account.minimax.io/oauth2/token")
+        cfg.minimax_oauth_client_id = _env("MINIMAX_OAUTH_CLIENT_ID", "mcode-public")
+        cfg.minimax_oauth_audience = _env("MINIMAX_OAUTH_AUDIENCE", "agent-backend")
+        cfg.minimax_oauth_scope = _env("MINIMAX_OAUTH_SCOPE", "agent.default")
+        cfg.asr_url = _env("ASR_URL")
+        cfg.asr_key = _secret("ASR_KEY")
+        cfg.asr_model = _env("ASR_MODEL", "whisper-large-v3-turbo")
+        cfg.asr_language = _env("ASR_LANGUAGE", "ru")
         cfg.public_url = _env("PUBLIC_URL").rstrip("/")
         cfg.drop_key = _secret("DROP_KEY")
         cfg.http_port = int(_env("PORT", "80") or 80)

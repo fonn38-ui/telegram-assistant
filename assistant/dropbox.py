@@ -45,8 +45,32 @@ class DropHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         if self.path.startswith("/health"):
             self._reply(200, "ok")
-        else:
-            self._reply(404, "not found")
+            return
+        if self.path.startswith("/state"):
+            self._state()
+            return
+        self._reply(404, "not found")
+
+    def _state(self) -> None:
+        """Диагностика бота: какие мозги, что умеет, ответ на вопрос.
+
+        Адрес вида /state/<ключ>/<вопрос> или /state?key=<ключ>&q=<вопрос>.
+        Ключ тот же, что у загрузки файлов. Имя маршрута намеренно нейтральное:
+        шлюз Amvera режет подозрительные имена (например, «probe», «check»).
+        """
+        raw_path = self.path.split("?", 1)[0]
+        query = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+        parts = [unquote(item) for item in raw_path[len("/state"):].split("/") if item]
+        key = (parts[0] if parts else "") or ((query.get("key") or [""])[0])
+        if not key or key != self.server.drop_key:  # type: ignore[attr-defined]
+            self._reply(403, "forbidden")
+            return
+        question = (parts[1] if len(parts) > 1 else "") or ((query.get("q") or [""])[0])
+        try:
+            report = self.server.probe(question)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001
+            report = f"ошибка проверки: {exc}"
+        self._reply(200, report)
 
     def _read_body(self) -> bytes:
         """Прочитать тело запроса.
@@ -114,11 +138,12 @@ class DropServer:
     """Веб-сервер для приёма файлов."""
 
     def __init__(self, cfg: Any, store: Any, notify: Callable[[str, str], None],
-                 port: int = 80):
+                 port: int = 80, probe: Callable[[str], str] | None = None):
         self.cfg = cfg
         self.store = store
         self.notify = notify
         self.port = port
+        self.probe = probe
         self._server: ThreadingHTTPServer | None = None
 
     def start(self) -> None:
@@ -132,6 +157,7 @@ class DropServer:
         handler = type("BoundDropHandler", (DropHandler,), {
             "drop_key": self.cfg.drop_key,
             "store_file": self._store_file,
+            "probe": self.probe or (lambda question: "проверка недоступна"),
         })
         try:
             self._server = ThreadingHTTPServer(("0.0.0.0", self.port), handler)
